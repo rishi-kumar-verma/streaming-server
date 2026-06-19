@@ -1,0 +1,9 @@
+# Copy this file to terraform.tfvars and fill in the values.
+
+aws_region            = "us-east-1"
+environment           = "production"
+app_name              = "streamly"
+domain_name           = ""                    # e.g. "streamly.example.com"
+jwt_secret            = "CHANGE_ME_TO_A_STRONG_SECRET"
+docdb_master_password = "CHANGE_ME_TOO"
+stripe_secret_key     = ""                    # optional, leave empty to use dev mode

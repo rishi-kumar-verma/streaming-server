@@ -1,0 +1,275 @@
+# =====================================================================
+# Streamly — CI/CD Pipeline
+#
+# Triggers on push to main or manual dispatch.
+# 1. Lint + test
+# 2. Build Docker images for all 10 backend services + frontend
+# 3. Push to ECR
+# 4. Deploy to ECS Fargate (rolling update)
+#
+# Required GitHub Secrets:
+#   AWS_ACCESS_KEY_ID       — IAM user with ECR + ECS permissions
+#   AWS_SECRET_ACCESS_KEY   — IAM user secret
+#   AWS_REGION              — e.g. us-east-1
+#   AWS_ACCOUNT_ID          — 12-digit AWS account ID
+#   VITE_GATEWAY_URL        — Production GraphQL endpoint URL
+# =====================================================================
+
+name: Deploy to AWS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_infra:
+        description: "Also run Terraform apply?"
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION || 'us-east-1' }}.amazonaws.com
+  APP_NAME: streamly
+  ECS_CLUSTER: streamly-cluster
+
+jobs:
+  # ---------------------------------------------------------------
+  # Job 1: Lint & test
+  # ---------------------------------------------------------------
+  ci:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      - name: Test
+        run: npm test --if-present
+
+  # ---------------------------------------------------------------
+  # Job 2: Build & push Docker images to ECR
+  # ---------------------------------------------------------------
+  build:
+    name: Build & Push Images
+    runs-on: ubuntu-latest
+    needs: ci
+    permissions:
+      id-token: write
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - gateway
+          - auth-service
+          - video-service
+          - comment-service
+          - recommendation-service
+          - notification-service
+          - transcoder-worker
+          - subscription-service
+          - payment-service
+          - ads-service
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push ${{ matrix.service }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.service
+          build-args: SERVICE=${{ matrix.service }}
+          push: true
+          tags: |
+            ${{ env.ECR_REGISTRY }}/${{ env.APP_NAME }}/${{ matrix.service }}:${{ github.sha }}
+            ${{ env.ECR_REGISTRY }}/${{ env.APP_NAME }}/${{ matrix.service }}:latest
+          cache-from: type=registry,ref=${{ env.ECR_REGISTRY }}/${{ env.APP_NAME }}/${{ matrix.service }}:latest
+          cache-to: type=inline
+
+  # ---------------------------------------------------------------
+  # Job 3: Build & push frontend image
+  # ---------------------------------------------------------------
+  build-frontend:
+    name: Build & Push Frontend
+    runs-on: ubuntu-latest
+    needs: ci
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.frontend
+          build-args: |
+            VITE_GATEWAY_URL=${{ secrets.VITE_GATEWAY_URL }}
+          push: true
+          tags: |
+            ${{ env.ECR_REGISTRY }}/${{ env.APP_NAME }}/frontend:${{ github.sha }}
+            ${{ env.ECR_REGISTRY }}/${{ env.APP_NAME }}/frontend:latest
+
+  # ---------------------------------------------------------------
+  # Job 4 (optional): Terraform plan + apply
+  # ---------------------------------------------------------------
+  infra:
+    name: Terraform
+    runs-on: ubuntu-latest
+    needs: ci
+    if: github.event.inputs.deploy_infra == 'true'
+
+    defaults:
+      run:
+        working-directory: infra/terraform
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.8"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        run: terraform init
+
+      - name: Terraform Plan
+        run: terraform plan -no-color
+        env:
+          TF_VAR_jwt_secret: ${{ secrets.JWT_SECRET }}
+          TF_VAR_docdb_master_password: ${{ secrets.DOCDB_MASTER_PASSWORD }}
+          TF_VAR_stripe_secret_key: ${{ secrets.STRIPE_SECRET_KEY }}
+
+      - name: Terraform Apply
+        run: terraform apply -auto-approve -no-color
+        env:
+          TF_VAR_jwt_secret: ${{ secrets.JWT_SECRET }}
+          TF_VAR_docdb_master_password: ${{ secrets.DOCDB_MASTER_PASSWORD }}
+          TF_VAR_stripe_secret_key: ${{ secrets.STRIPE_SECRET_KEY }}
+
+  # ---------------------------------------------------------------
+  # Job 5: Deploy services to ECS (rolling update)
+  # ---------------------------------------------------------------
+  deploy:
+    name: Deploy to ECS
+    runs-on: ubuntu-latest
+    needs: [build, build-frontend]
+    environment: production
+
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        service:
+          - gateway
+          - auth-service
+          - video-service
+          - comment-service
+          - recommendation-service
+          - notification-service
+          - transcoder-worker
+          - subscription-service
+          - payment-service
+          - ads-service
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy ${{ matrix.service }}
+        run: |
+          # Force a new deployment with the latest image
+          aws ecs update-service \
+            --cluster ${{ env.ECS_CLUSTER }} \
+            --service ${{ matrix.service }} \
+            --force-new-deployment \
+            --no-cli-pager
+
+      - name: Wait for deployment
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ env.ECS_CLUSTER }} \
+            --services ${{ matrix.service }}
+        timeout-minutes: 10
+
+  # ---------------------------------------------------------------
+  # Job 6: Post-deploy — run Kafka init + seed
+  # ---------------------------------------------------------------
+  post-deploy:
+    name: Post-deploy Init
+    runs-on: ubuntu-latest
+    needs: deploy
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci --omit=dev
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Bootstrap Kafka topics
+        run: node scripts/init-kafka-topics.js
+        env:
+          KAFKA_BROKERS: ${{ secrets.KAFKA_BROKERS }}
+
+      - name: Seed premium data
+        run: node scripts/seed-premium.js
+        env:
+          MONGO_SUBS: ${{ secrets.MONGO_URI }}/streamly_subscriptions
+          MONGO_ADS: ${{ secrets.MONGO_URI }}/streamly_ads

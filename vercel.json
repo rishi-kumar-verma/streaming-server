@@ -1,0 +1,19 @@
+{
+  "experimentalServices": {
+    "auth-service": {
+      "root": "services/auth-service",
+      "entrypoint": "src/index.js",
+      "routePrefix": "/_/auth-service"
+    },
+    "gateway": {
+      "root": "services/gateway",
+      "entrypoint": "src/index.js",
+      "routePrefix": "/_/gateway"
+    },
+    "video-service": {
+      "root": "services/video-service",
+      "entrypoint": "src/index.js",
+      "routePrefix": "/_/video-service"
+    }
+  }
+}

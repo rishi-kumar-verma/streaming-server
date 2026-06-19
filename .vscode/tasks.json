@@ -1,0 +1,38 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "streaming-server: install",
+			"type": "shell",
+			"command": "npm install",
+			"group": "build",
+			"problemMatcher": []
+		},
+		{
+			"label": "streaming-server: docker up",
+			"type": "shell",
+			"command": "docker compose up -d",
+			"problemMatcher": []
+		},
+		{
+			"label": "streaming-server: kafka init",
+			"type": "shell",
+			"command": "npm run kafka:init",
+			"problemMatcher": []
+		},
+		{
+			"label": "streaming-server: dev:services",
+			"type": "shell",
+			"command": "npm run dev:services",
+			"isBackground": true,
+			"problemMatcher": []
+		},
+		{
+			"label": "streaming-server: dev:frontend",
+			"type": "shell",
+			"command": "npm run dev:frontend",
+			"isBackground": true,
+			"problemMatcher": []
+		}
+	]
+}

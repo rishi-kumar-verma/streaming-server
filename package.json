@@ -1,0 +1,32 @@
+{
+  "name": "streaming-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "YouTube-like streaming platform with microfrontends and microservices.",
+  "workspaces": [
+    "frontend/*",
+    "services/*"
+  ],
+  "scripts": {
+    "dev:services": "concurrently -n gateway,auth,video,comment,reco,notif,worker,subs,pay,ads -c blue,green,magenta,yellow,cyan,red,white,#ff9900,#9900ff,#00cc99 \"npm:dev --workspace=services/gateway\" \"npm:dev --workspace=services/auth-service\" \"npm:dev --workspace=services/video-service\" \"npm:dev --workspace=services/comment-service\" \"npm:dev --workspace=services/recommendation-service\" \"npm:dev --workspace=services/notification-service\" \"npm:dev --workspace=services/transcoder-worker\" \"npm:dev --workspace=services/subscription-service\" \"npm:dev --workspace=services/payment-service\" \"npm:dev --workspace=services/ads-service\"",
+    "dev:frontend": "concurrently -n shell,auth,player,upload,comments,reco -c blue,green,magenta,yellow,cyan,red \"npm:dev --workspace=frontend/shell\" \"npm:dev --workspace=frontend/mf-auth\" \"npm:dev --workspace=frontend/mf-video-player\" \"npm:dev --workspace=frontend/mf-video-upload\" \"npm:dev --workspace=frontend/mf-comments\" \"npm:dev --workspace=frontend/mf-recommendations\"",
+    "kafka:init": "node scripts/init-kafka-topics.js",
+    "s3:init": "node scripts/init-s3-bucket.js",
+    "seed:premium": "node scripts/seed-premium.js",
+    "infra:init": "npm run kafka:init && npm run s3:init && npm run seed:premium",
+    "transcode:retry": "node scripts/retry-failed-transcodes.js",
+    "likes:resync": "node scripts/resync-like-counts.js",
+    "docker:publish": "bash scripts/docker-publish.sh",
+    "deploy:vercel": "bash scripts/deploy-vercel.sh",
+    "build": "npm run build --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.658.0",
+    "concurrently": "^9.0.1",
+    "dotenv": "^16.4.5"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

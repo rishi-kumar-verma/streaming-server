@@ -1,0 +1,18 @@
+{
+  "name": "@streaming/shared",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "lint": "echo 'no lint configured'"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.658.0",
+    "@aws-sdk/s3-request-presigner": "^3.658.0",
+    "ioredis": "^5.4.1",
+    "kafkajs": "^2.2.4",
+    "pino": "^9.4.0",
+    "pino-pretty": "^11.2.2"
+  }
+}

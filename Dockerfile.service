@@ -1,0 +1,53 @@
+# =============================================================
+# Multi-stage Dockerfile for any backend micro-service.
+#
+# Build arg SERVICE selects which service to package:
+#   docker build --build-arg SERVICE=auth-service -t auth .
+#
+# The shared workspace package is always bundled so cross-refs
+# resolve at runtime.
+# =============================================================
+
+# ---- Stage 1: install + prune ----
+FROM node:20-alpine AS deps
+
+WORKDIR /app
+
+# Copy workspace root manifests
+COPY package.json package-lock.json* ./
+COPY services/shared/package.json services/shared/
+
+# Copy the target service manifest
+ARG SERVICE
+COPY services/${SERVICE}/package.json services/${SERVICE}/
+
+# Install production deps only (workspace-aware)
+RUN npm ci --omit=dev --workspace=services/shared --workspace=services/${SERVICE} 2>/dev/null \
+    || npm install --omit=dev
+
+# ---- Stage 2: production image ----
+FROM node:20-alpine AS runtime
+
+RUN apk add --no-cache tini
+WORKDIR /app
+
+ARG SERVICE
+ENV NODE_ENV=production
+ENV SERVICE_NAME=${SERVICE}
+
+# Copy node_modules from deps stage
+COPY --from=deps /app/node_modules ./node_modules
+
+# Copy source
+COPY package.json ./
+COPY services/shared/ services/shared/
+COPY services/${SERVICE}/ services/${SERVICE}/
+
+# The transcoder-worker needs ffmpeg
+RUN if [ "$SERVICE" = "transcoder-worker" ]; then apk add --no-cache ffmpeg; fi
+
+EXPOSE 4000
+
+# Use tini for PID 1 signal handling
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["sh", "-c", "node services/${SERVICE_NAME}/src/index.js"]
